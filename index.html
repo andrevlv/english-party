@@ -460,29 +460,71 @@ function city(){
   next();
 }
 
-/* ---------- HABLAR (reconocimiento de voz) ---------- */
+/* ---------- HABLAR (reconocimiento de voz, tolerante) ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const norm=t=>t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9 ]/g," ").replace(/\s+/g," ").trim();
-const DIGIT={one:"1",two:"2",three:"3",four:"4",five:"5",six:"6",seven:"7",eight:"8",nine:"9",ten:"10"};
-function matches(said,word){
-  const w=norm(word);
-  return said.some(s=>{s=norm(s);return s.includes(w)||(DIGIT[w]&&s.split(" ").includes(DIGIT[w]))||w.split(" ").every(p=>s.includes(p))});
+/* Lo que el reconocedor suele "oir" cuando un nino hispanohablante dice la palabra */
+const ALIAS={
+  sheep:["ship","cheap","chip","jeep","sheet","she","chips","sheeps"],cow:["cao","kao","call","ciao","how","now","cau","car","cal","coal","cow's","cows","ko","kau"],
+  pig:["big","peg","pick","bick","beg","pic","peek","pit","bit","pigs"],horse:["jors","jorse","house","hours","horses","hoarse","force","hors","whores","horse's"],
+  duck:["dock","doc","dark","tuck","dug","dog","duke","doug","duc","dak","ducks"],rooster:["roster","ruster","rusty","roaster","booster","rooster's"],
+  frog:["fog","frock","frogs","froggy","from","frack","frug"],fox:["fax","folks","box","fogs","socks","fix","fux","fucks","fax"],
+  whale:["guey","wey","gway","guell","well","wale","way","while","wail","wheel","we'll","wales","whales","gwel","weil"],cat:["cut","cap","kat","kit","cats","kad","cad","get","cad","kate","cot"],
+  sun:["son","sum","some","sunny","san","sang","sunday"],cloud:["clout","loud","claude","clown","crowd","glad","clad","clouds"],
+  octopus:["octopuss","optopus","octo","octavus","octopuses","octopi"],elephant:["elefant","elephants","elefante","element"],
+  apple:["apel","appel","a pull","happy","able","apples","apol","upple"],banana:["bananas","banano","nana"],star:["start","store","stir","stars","estar","starr","stuck"],
+  doctor:["doctora","dog door","docker","doc","dr"],firefighter:["fire fighter","fire","fighter","firefighters"],teacher:["teachers","teach","ticher","picture","cheater","t shirt"],
+  "police officer":["police","policia","officer","polis"],"rubber duck":["duck","rubber","robert","rubber ducky","ducky"],
+  one:["won","1","juan","wan","on","when"],two:["to","too","2","tu","do","true"],three:["tree","free","3","tri","fri","trees"],four:["for","4","floor","far","fore","fur"],
+  five:["5","fife","fight","fine","fai","five's"],six:["6","sex","sicks","seeks","sick","sics","seis"],seven:["7","heaven","several","sevens"],
+  eight:["8","ate","hate","eat","eight's","ape"],nine:["9","night","nein","nain","nice","mine","nai"],ten:["10","then","tan","den","tin","pen","tent"]};
+function lev(a,b){const m=a.length,n=b.length;if(!m)return n;if(!n)return m;let p=[...Array(n+1).keys()];
+  for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c}return p[n]}
+const sim=(a,b)=>1-lev(a,b)/Math.max(a.length,b.length,1);
+/* clave fonetica simple: une sonidos que un hispanohablante confunde (v/b, sh/ch/s, th/t, vocales parecidas) */
+const phon=w=>w.replace(/ph/g,"f").replace(/th/g,"t").replace(/(sh|ch|zh|z)/g,"s").replace(/ck|q|c(?=[aou])|c$/g,"k").replace(/c/g,"s")
+  .replace(/x/g,"ks").replace(/v/g,"b").replace(/w/g,"u").replace(/y/g,"i").replace(/[hj]/g,"").replace(/[eiy]+/g,"i").replace(/[aou]+/g,"a").replace(/(.)\1+/g,"$1");
+function wordOk(tok,w){
+  if(tok===w)return true;
+  if(w.length>=4&&(tok.startsWith(w.slice(0,4))||w.startsWith(tok)&&tok.length>=4))return true;
+  const t=sim(tok,w)>=(w.length<=3?.6:.62);
+  return t||sim(phon(tok),phon(w))>=.66;
 }
-let recog=null;
+function matches(said,word){
+  const w=norm(word),ws=w.split(" "),al=(ALIAS[w]||[]).map(norm);
+  const keys=ws.filter(x=>x.length>=4);           // palabras clave (p.ej. "police", "duck")
+  return said.some(raw=>{const s=norm(raw);if(!s)return false;const toks=s.split(" "),joined=toks.join("");
+    if(s.includes(w)||al.some(a=>a&&(` ${s} `).includes(` ${a} `)))return true;
+    if(ws.length>1&&wordOk(joined,ws.join("")))return true;
+    if(ws.every(x=>toks.some(t=>wordOk(t,x))))return true;
+    if(keys.length&&ws.length>1&&keys.some(x=>toks.some(t=>wordOk(t,x))))return true;
+    return toks.length<=3&&wordOk(joined,ws.join(""));
+  });
+}
+let recog=null;const tries={};
 function listen(it,cb,heardEl,micEl){
   if(!SR){say("cat",[es("Tu navegador no tiene micrófono para juegos. Usa Chrome. Repite en voz alta:"),en(it.en)]);cb&&cb(null);return}
   if(recog){try{recog.abort()}catch(e){}}
   token++;stopVoice();
-  recog=new SR();recog.lang="en-US";recog.interimResults=false;recog.maxAlternatives=5;
+  recog=new SR();recog.lang="en-US";recog.interimResults=true;recog.continuous=false;recog.maxAlternatives=10;
   micEl&&micEl.classList.add("on");heardEl&&(heardEl.textContent="Escuchando... 👂");
-  let got=false;
-  recog.onresult=e=>{got=true;const alts=[...e.results[0]].map(a=>a.transcript);
-    heardEl&&(heardEl.textContent="Escuché: “"+alts[0]+"”");
-    const ok=matches(alts,it.en);
-    if(!ok){sfx.bad();say("cat",[es("Casi... escucha otra vez:"),en(it.en)])}
-    cb&&cb(ok)};
-  recog.onerror=e=>{heardEl&&(heardEl.textContent=e.error==="not-allowed"?"Permite el micrófono 🎤":"No te escuché, intenta otra vez")};
-  recog.onend=()=>{micEl&&micEl.classList.remove("on");if(!got&&heardEl&&heardEl.textContent.startsWith("Escuchando"))heardEl.textContent="No te escuché, toca el micrófono"};
+  let done=false,heard="";
+  const win=()=>{if(done)return;done=true;tries[it.en]=0;try{recog.abort()}catch(e){}cb&&cb(true)};
+  recog.onresult=e=>{
+    const alts=[];for(let i=0;i<e.results.length;i++)for(const a of e.results[i])alts.push(a.transcript);
+    if(alts[0])heard=alts[0];heardEl&&heard&&(heardEl.textContent="Escuché: “"+heard+"”");
+    if(matches(alts,it.en))return win();
+    const fin=[...e.results].every(r=>r.isFinal);
+    if(!fin||done)return;
+    tries[it.en]=(tries[it.en]||0)+1;
+    if(tries[it.en]>=3)return win();               // 3er intento con voz: se premia el esfuerzo
+    done=true;sfx.bad();
+    say("cat",tries[it.en]===1?[es("Casi... escucha otra vez:"),en(it.en)]:[es("¡Ya casi! Una vez más:"),en(it.en)]);
+    cb&&cb(false);
+  };
+  recog.onerror=e=>{heardEl&&(heardEl.textContent=e.error==="not-allowed"?"Permite el micrófono 🎤":"No te escuché, habla un poquito más fuerte")};
+  recog.onend=()=>{micEl&&micEl.classList.remove("on");if(!done&&heard&&tries[it.en]>=2)return win();
+    if(!heard&&heardEl&&heardEl.textContent.startsWith("Escuchando"))heardEl.textContent="No te escuché, toca el micrófono"};
   try{recog.start()}catch(e){}
 }
 function speakGame(k,round=0,order=null){
